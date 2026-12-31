@@ -2043,7 +2043,7 @@ interface MemberPortalProps {
   onAddToItinerary: (siteId: string) => void;
   onOpenItinerary: () => void;
   onOpenLegal: () => void;
-  onDeleteAllData: () => void;
+  onDeleteAllData: () => Promise<{ ok: boolean; msg: string }>;
 }
 
 const MemberPortalPage: React.FC<MemberPortalProps> = ({
@@ -2076,6 +2076,8 @@ const MemberPortalPage: React.FC<MemberPortalProps> = ({
   const [homeSuggestions, setHomeSuggestions] = useState<GeocodeSuggestion[]>([]);
   const [pendingHome, setPendingHome] = useState<GeocodeSuggestion | null>(null);
   const [deleteArmed, setDeleteArmed] = useState<boolean>(false);
+  const [deleteBusy, setDeleteBusy] = useState<boolean>(false);
+  const portalScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setHomeKind(state.homeAddress?.kind || 'home');
@@ -2290,8 +2292,35 @@ const MemberPortalPage: React.FC<MemberPortalProps> = ({
     document.body.removeChild(a);
   };
 
+  const handleConfirmDelete = async () => {
+    if (deleteBusy) return;
+    if (!deleteArmed) {
+      setDeleteArmed(true);
+      window.setTimeout(() => setDeleteArmed(false), 4000);
+      return;
+    }
+    setDeleteArmed(false);
+    setDeleteBusy(true);
+    setFeedback(null);
+    try {
+      const res = await onDeleteAllData();
+      setFeedback({ msg: res.msg, err: !res.ok });
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Failed to delete profile data.'
+            : 'Fehler beim Löschen der Profildaten.';
+      setFeedback({ msg: message, err: true });
+    } finally {
+      setDeleteBusy(false);
+      portalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-[#f3efe6] flex flex-col overflow-y-auto">
+    <div ref={portalScrollRef} className="fixed inset-0 z-50 bg-[#f3efe6] flex flex-col overflow-y-auto">
       <header className="sticky top-0 z-20 bg-stone-900 text-stone-50 border-b border-stone-700 shadow-md px-4 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
@@ -2461,7 +2490,16 @@ const MemberPortalPage: React.FC<MemberPortalProps> = ({
                       ? 'Log in'
                       : 'Einloggen'}
               </button>
-              <div className="space-y-2 pt-1">
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-stone-200" />
+                <span className="mx-3 text-[11px] text-stone-400">
+                  {lang === 'en' ? 'or' : 'oder'}
+                </span>
+                <div className="flex-grow border-t border-stone-200" />
+              </div>
+
+              <div className="space-y-2">
                 <button
                   type="button"
                   disabled={authBusy}
@@ -2496,8 +2534,30 @@ const MemberPortalPage: React.FC<MemberPortalProps> = ({
                         err: false
                       });
                     } catch (err: unknown) {
-                      const message = err instanceof Error ? err.message : 'Google sign-in failed';
-                      setFeedback({ msg: message, err: true });
+                      const code =
+                        typeof err === 'object' && err !== null && 'code' in err
+                          ? String((err as { code?: unknown }).code || '')
+                          : '';
+                      if (code === 'auth/popup-closed-by-user') {
+                        setFeedback({
+                          msg:
+                            lang === 'en'
+                              ? 'Google sign-in popup was closed.'
+                              : 'Google-Anmeldefenster wurde geschlossen.',
+                          err: true
+                        });
+                      } else if (code === 'auth/unauthorized-domain') {
+                        setFeedback({
+                          msg:
+                            lang === 'en'
+                              ? 'This domain is not authorized in Firebase Authentication.'
+                              : 'Diese Domain ist in Firebase Authentication noch nicht freigegeben.',
+                          err: true
+                        });
+                      } else {
+                        const message = err instanceof Error ? err.message : 'Google sign-in failed';
+                        setFeedback({ msg: message, err: true });
+                      }
                     } finally {
                       setAuthBusy(false);
                     }
@@ -2977,24 +3037,21 @@ const MemberPortalPage: React.FC<MemberPortalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!deleteArmed) {
-                      setDeleteArmed(true);
-                      window.setTimeout(() => setDeleteArmed(false), 4000);
-                    } else {
-                      setDeleteArmed(false);
-                      onDeleteAllData();
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-semibold"
+                  disabled={deleteBusy}
+                  onClick={handleConfirmDelete}
+                  className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-semibold disabled:opacity-60"
                 >
-                  {deleteArmed
+                  {deleteBusy
                     ? lang === 'en'
-                      ? 'Confirm delete? Click again'
-                      : 'Wirklich löschen? Erneut klicken'
-                    : lang === 'en'
-                      ? 'Delete profile data'
-                      : 'Profil-Daten löschen'}
+                      ? 'Deleting...'
+                      : 'Wird gelöscht...'
+                    : deleteArmed
+                      ? lang === 'en'
+                        ? 'Confirm delete? Click again'
+                        : 'Wirklich löschen? Erneut klicken'
+                      : lang === 'en'
+                        ? 'Delete profile data'
+                        : 'Profil-Daten löschen'}
                 </button>
               </div>
             </footer>
@@ -3266,12 +3323,20 @@ export default function App() {
     setAiNote(null);
   };
 
-  const handleDeleteAllData = async () => {
+  const handleDeleteAllData = async (): Promise<{ ok: boolean; msg: string }> => {
+    let deleteError: string | null = null;
+    let requiresRecentLogin = false;
+
     if (isFirebaseConfigured && auth && db && member) {
       try {
         await deleteDoc(doc(db, 'users', member.uid));
-      } catch (_err) {
-        // Ignorieren, falls Dokument bereits fehlt
+      } catch (err: unknown) {
+        deleteError =
+          err instanceof Error
+            ? err.message
+            : lang === 'en'
+              ? 'Could not delete cloud profile data.'
+              : 'Cloud-Profildaten konnten nicht gelöscht werden.';
       }
 
       if (auth.currentUser) {
@@ -3283,16 +3348,14 @@ export default function App() {
               ? String((err as { code?: unknown }).code || '')
               : '';
           if (code === 'auth/requires-recent-login') {
-            await handleLogout();
-            window.dispatchEvent(
-              new CustomEvent('roemer-toast', {
-                detail:
-                  lang === 'en'
-                    ? 'Profile data deleted. Please sign in once more to permanently delete your login account.'
-                    : 'Profildaten gelöscht. Bitte melde dich erneut an, um das Login-Konto endgültig zu löschen.'
-              })
-            );
-            return;
+            requiresRecentLogin = true;
+          } else {
+            deleteError =
+              err instanceof Error
+                ? err.message
+                : lang === 'en'
+                  ? 'Could not delete Firebase login account.'
+                  : 'Firebase-Login-Konto konnte nicht gelöscht werden.';
           }
         }
       }
@@ -3305,7 +3368,36 @@ export default function App() {
     } catch (_err) {
       // Ignorieren
     }
+
+    if (requiresRecentLogin) {
+      await handleLogout();
+      return {
+        ok: false,
+        msg:
+          lang === 'en'
+            ? 'Profile data was removed, but deleting your login account requires a recent sign-in. Please log in again and retry.'
+            : 'Profildaten wurden entfernt, aber für die endgültige Löschung des Login-Kontos ist eine frische Anmeldung nötig. Bitte erneut einloggen und wiederholen.'
+      };
+    }
+
+    if (deleteError) {
+      return {
+        ok: false,
+        msg:
+          lang === 'en'
+            ? `Error while deleting profile: ${deleteError}`
+            : `Fehler beim Löschen des Profils: ${deleteError}`
+      };
+    }
+
     await handleLogout();
+    return {
+      ok: true,
+      msg:
+        lang === 'en'
+          ? 'Profile and all saved data were successfully deleted.'
+          : 'Profil und alle gespeicherten Daten wurden erfolgreich gelöscht.'
+    };
   };
 
   return (
@@ -3628,15 +3720,6 @@ export default function App() {
           onClose={() => setShareOpen(false)}
         />
 
-        {/* Impressum / Datenschutz / Quellen Modal */}
-        <LegalModal
-          open={legalOpen}
-          lang={lang}
-          tab={legalTab}
-          onChangeTab={setLegalTab}
-          onClose={() => setLegalOpen(false)}
-        />
-
         {/* Vollbild Member-Portal */}
         <MemberPortalPage
           open={profileOpen}
@@ -3666,6 +3749,15 @@ export default function App() {
             setLegalOpen(true);
           }}
           onDeleteAllData={handleDeleteAllData}
+        />
+
+        {/* Impressum / Datenschutz / Quellen Modal (immer über Karte & Member-Portal) */}
+        <LegalModal
+          open={legalOpen}
+          lang={lang}
+          tab={legalTab}
+          onChangeTab={setLegalTab}
+          onClose={() => setLegalOpen(false)}
         />
       </div>
   );
